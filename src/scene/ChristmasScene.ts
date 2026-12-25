@@ -13,6 +13,7 @@ export interface SceneCallbacks {
   onTreeGlowChange: (glow: number) => void;
   onFireworkTap: (clientX: number, clientY: number) => void;
   onTwinFireworks: () => void;
+  onSceneReady?: () => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
 }
@@ -175,6 +176,9 @@ export class ChristmasSceneController {
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
+
+    this.renderer.render(this.scene, this.camera);
+    this.callbacks.onSceneReady?.();
 
     this.bindEvents();
     this.lastTimestamp = performance.now();

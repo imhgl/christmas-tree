@@ -66,6 +66,7 @@ interface Rocket2D {
 
 interface Backdrop2DProps {
   onFireworkBurst?: (distanceScale: number) => void;
+  onBgReady?: () => void;
 }
 
 const FW_PALETTES = [
@@ -95,7 +96,7 @@ function createRadialSprite(
 }
 
 export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function Backdrop2D(
-  { onFireworkBurst },
+  { onFireworkBurst, onBgReady },
   ref
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -105,6 +106,8 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
   const targetGlowRef = useRef(0.05);
   const onBurstRef = useRef(onFireworkBurst);
   onBurstRef.current = onFireworkBurst;
+  const onBgReadyRef = useRef(onBgReady);
+  onBgReadyRef.current = onBgReady;
 
   const engineRef = useRef<{
     spawnFirework: (clientX: number, clientY: number, isAmbient?: boolean) => void;
@@ -128,6 +131,7 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
     if (img && img.complete && img.naturalWidth > 0 && !bgLoadedRef.current) {
       bgLoadedRef.current = true;
       img.style.opacity = '1';
+      onBgReadyRef.current?.();
     }
   }, []);
 
@@ -522,10 +526,18 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
   }, []);
 
   const handleBgLoad = () => {
+    if (bgLoadedRef.current) return;
     bgLoadedRef.current = true;
     if (imgRef.current) {
       imgRef.current.style.opacity = '1';
     }
+    onBgReadyRef.current?.();
+  };
+
+  const handleBgError = () => {
+    if (bgLoadedRef.current) return;
+    bgLoadedRef.current = true;
+    onBgReadyRef.current?.();
   };
 
   return (
@@ -548,6 +560,7 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={handleBgLoad}
+          onError={handleBgError}
           style={{ opacity: 0 }}
           className="absolute inset-0 h-full w-full select-none object-cover object-[50%_72%] transition-opacity duration-500 ease-out"
         />

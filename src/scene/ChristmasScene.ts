@@ -63,6 +63,7 @@ export class ChristmasSceneController {
   private lastTimestamp = 0;
   private frameId = 0;
   private disposed = false;
+  private paused = document.hidden;
 
   // Smooth direct camera framing locked so y = 0 always lands at 82.5% screen height (on the 2D snow cushion)
   private camGoalDist = 24;
@@ -105,12 +106,12 @@ export class ChristmasSceneController {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.98;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    const initW = container.clientWidth || window.innerWidth;
+    const initH = container.clientHeight || window.innerHeight;
+    const initDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, initW < 768 ? 1.5 : 2);
+    this.renderer.setPixelRatio(initDpr);
     this.renderer.shadowMap.enabled = false;
-    this.renderer.setSize(
-      container.clientWidth || window.innerWidth,
-      container.clientHeight || window.innerHeight
-    );
+    this.renderer.setSize(initW, initH);
     container.appendChild(this.renderer.domElement);
 
     // 2. Scene (transparent — NO background, NO fog so alpha stays 100% pure!)
@@ -177,7 +178,9 @@ export class ChristmasSceneController {
 
     this.bindEvents();
     this.lastTimestamp = performance.now();
-    this.tick(this.lastTimestamp);
+    if (!this.paused) {
+      this.tick(this.lastTimestamp);
+    }
   }
 
   /**
@@ -260,6 +263,9 @@ export class ChristmasSceneController {
     if (this.disposed) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    const dpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, w < 768 ? 1.5 : 2);
+    this.renderer.setPixelRatio(dpr);
+    this.christmasTree.setPixelRatio(dpr);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -316,8 +322,21 @@ export class ChristmasSceneController {
     this.callbacks.onContextRestored?.();
   };
 
+  private readonly onVisibilityChange = () => {
+    this.paused = document.hidden;
+    if (this.paused) {
+      cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      this.frameId = 0;
+    } else if (!this.disposed && this.frameId === 0) {
+      this.lastTimestamp = performance.now();
+      this.tick(this.lastTimestamp);
+    }
+  };
+
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
@@ -349,7 +368,10 @@ export class ChristmasSceneController {
   }
 
   private readonly tick = (now: number) => {
-    if (this.disposed) return;
+    if (this.disposed || this.paused) {
+      this.frameId = 0;
+      return;
+    }
     const rawDt = (now - this.lastTimestamp) * 0.001;
     this.lastTimestamp = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
@@ -444,6 +466,7 @@ export class ChristmasSceneController {
     window.clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.onResize);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('pointercancel', this.onPointerUp);

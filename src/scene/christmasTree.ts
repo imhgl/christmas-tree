@@ -7,6 +7,7 @@ import type { ProceduralTextures } from './textures';
 export interface ChristmasTreeSystem {
   group: THREE.Group;
   update: (time: number, revealProgress: number, topperIgnite: number) => void;
+  setPixelRatio: (dpr: number) => void;
   dispose: () => void;
 }
 
@@ -72,7 +73,7 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
   const rng = createRng(20261225);
   const { height, baseRadius, trunkHeight } = TREE_CONFIG;
   const dummy = new THREE.Object3D();
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, window.innerWidth < 768 ? 1.5 : 2);
 
   const treeRadiusAt = (t: number) => {
     const clamped = Math.max(0, Math.min(1, t));
@@ -649,13 +650,14 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
   trunkMesh.position.y = 0;
   group.add(trunkMesh);
 
-  // Enchanted outer fairy-dust halo
+  // Enchanted outer fairy-dust halo (100% GPU vertex-shader animated — zero per-frame CPU uploads)
   const haloCount = 680;
   const hPos = new Float32Array(haloCount * 3);
   const hCol = new Float32Array(haloCount * 3);
   const hBaseAngles = new Float32Array(haloCount);
   const hRadii = new Float32Array(haloCount);
   const hY = new Float32Array(haloCount);
+  const hSpeed = new Float32Array(haloCount);
   const hPhase = new Float32Array(haloCount);
   const hSize = new Float32Array(haloCount);
   for (let i = 0; i < haloCount; i++) {
@@ -663,6 +665,7 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
     hBaseAngles[i] = rng() * Math.PI * 2;
     hRadii[i] = treeRadiusAt(t) + 0.45 + rng() * 2.8;
     hY[i] = 0.25 + t * (height + 2.4);
+    hSpeed[i] = 0.12 + (i % 5) * 0.025;
     hPhase[i] = rng() * Math.PI * 2;
     hSize[i] = 0.16 + rng() * 0.32;
     hPos[i * 3] = Math.cos(hBaseAngles[i]) * hRadii[i];
@@ -679,9 +682,12 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
     hCol[i * 3 + 2] = cTmp.b;
   }
   const haloGeo = trackGeo(new THREE.BufferGeometry());
-  const haloPosAttr = new THREE.BufferAttribute(hPos, 3);
-  haloGeo.setAttribute('position', haloPosAttr);
+  haloGeo.setAttribute('position', new THREE.BufferAttribute(hPos, 3));
   haloGeo.setAttribute('color', new THREE.BufferAttribute(hCol, 3));
+  haloGeo.setAttribute('aAngle', new THREE.BufferAttribute(hBaseAngles, 1));
+  haloGeo.setAttribute('aRadius', new THREE.BufferAttribute(hRadii, 1));
+  haloGeo.setAttribute('aBaseY', new THREE.BufferAttribute(hY, 1));
+  haloGeo.setAttribute('aSpeed', new THREE.BufferAttribute(hSpeed, 1));
   haloGeo.setAttribute('aPhase', new THREE.BufferAttribute(hPhase, 1));
   haloGeo.setAttribute('aSize', new THREE.BufferAttribute(hSize, 1));
   const haloMat = trackMat(
@@ -696,6 +702,10 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
         uPixelRatio: { value: pixelRatio },
       },
       vertexShader: /* glsl */ `
+        attribute float aAngle;
+        attribute float aRadius;
+        attribute float aBaseY;
+        attribute float aSpeed;
         attribute float aPhase;
         attribute float aSize;
         varying vec3 vColor;
@@ -705,9 +715,12 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
         uniform float uPixelRatio;
         void main() {
           vColor = color;
+          float ang = aAngle + uTime * aSpeed;
+          float rad = aRadius + sin(uTime * 0.8 + aPhase) * 0.16;
+          vec3 pos = vec3(cos(ang) * rad, aBaseY + sin(uTime * 1.15 + aPhase) * 0.25, sin(ang) * rad);
           float tw = 0.22 + 0.78 * pow(max(0.0, sin(uTime * 2.3 + aPhase * 6.2831)), 2.2);
           vAlpha = uReveal * tw * 0.66;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vec4 mv = modelViewMatrix * vec4(pos, 1.0);
           gl_PointSize = (250.0 * aSize / max(4.0, -mv.z)) * uPixelRatio;
           gl_Position = projectionMatrix * mv;
         }
@@ -1246,8 +1259,16 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
     inst.instanceMatrix.needsUpdate = true;
   };
 
+  let lastReveal = -1;
+  const pixelRatioMats = [bodyMat, ribbonMat1, ribbonMat2, ribbonMat3, swagMat, stemMat, haloMat, frMat];
+
   return {
     group,
+    setPixelRatio: (dpr: number) => {
+      for (const m of pixelRatioMats) {
+        m.uniforms.uPixelRatio.value = dpr;
+      }
+    },
     update: (time: number, revealProgress: number, topperIgnite: number) => {
       const r = THREE.MathUtils.clamp(revealProgress, 0, 1);
       group.visible = r > 0.001 || topperIgnite > 0.001;
@@ -1255,8 +1276,6 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
       bodyMat.uniforms.uTime.value = time;
       bodyMat.uniforms.uReveal.value = r;
       heartConeMat.uniforms.uReveal.value = r;
-      trunkMesh.visible = r > 0.04;
-      trunkMesh.scale.y = Math.max(0.01, easeOutCubic(Math.min(1, r * 2.2)));
 
       ribbonMat1.uniforms.uTime.value = time;
       ribbonMat1.uniforms.uReveal.value = r;
@@ -1274,33 +1293,32 @@ export function createChristmasTree(textures: ProceduralTextures): ChristmasTree
       frMat.uniforms.uTime.value = time;
       frMat.uniforms.uReveal.value = easeOutCubic(Math.min(1, r * 1.35));
 
-      for (let i = 0; i < haloCount; i++) {
-        const a = hBaseAngles[i] + time * (0.12 + (i % 5) * 0.025);
-        const rad = hRadii[i] + Math.sin(time * 0.8 + hPhase[i]) * 0.16;
-        hPos[i * 3] = Math.cos(a) * rad;
-        hPos[i * 3 + 1] = hY[i] + Math.sin(time * 1.15 + hPhase[i]) * 0.25;
-        hPos[i * 3 + 2] = Math.sin(a) * rad;
-      }
-      haloPosAttr.needsUpdate = true;
       haloMat.uniforms.uTime.value = time;
       haloMat.uniforms.uReveal.value = r;
 
       // Subtle warm twinkle breathing on the teardrop candle fairy lights
       bulbMat.emissiveIntensity = 1.35 + Math.sin(time * 2.6) * 0.25;
 
-      applyInstancedReveal(baubleInst, baubleRecords, r);
-      applyInstancedReveal(bulbInst, bulbRecords, r);
-      applyInstancedReveal(charmInst, charmRecords, r);
-      applyInstancedReveal(pineconeInst, pineconeRecords, r);
-      applyInstancedReveal(berryInst, berryRecords, r);
-      applyInstancedReveal(caneInst, caneRecords, r);
-      applyInstancedReveal(icicleInst, icicleRecords, r);
+      // Only rebuild & upload instanced ornament matrices / gift scales while reveal is animating
+      if (Math.abs(r - lastReveal) > 0.0002) {
+        lastReveal = r;
+        trunkMesh.visible = r > 0.04;
+        trunkMesh.scale.y = Math.max(0.01, easeOutCubic(Math.min(1, r * 2.2)));
 
-      for (const bg of baseGifts) {
-        const local = smoothstep(0.08 + bg.delay, 0.42 + bg.delay, r);
-        const s = easeOutBack(local) * bg.baseScale;
-        bg.mesh.visible = local > 0.01;
-        bg.mesh.scale.setScalar(Math.max(0.0001, s));
+        applyInstancedReveal(baubleInst, baubleRecords, r);
+        applyInstancedReveal(bulbInst, bulbRecords, r);
+        applyInstancedReveal(charmInst, charmRecords, r);
+        applyInstancedReveal(pineconeInst, pineconeRecords, r);
+        applyInstancedReveal(berryInst, berryRecords, r);
+        applyInstancedReveal(caneInst, caneRecords, r);
+        applyInstancedReveal(icicleInst, icicleRecords, r);
+
+        for (const bg of baseGifts) {
+          const local = smoothstep(0.08 + bg.delay, 0.42 + bg.delay, r);
+          const s = easeOutBack(local) * bg.baseScale;
+          bg.mesh.visible = local > 0.01;
+          bg.mesh.scale.setScalar(Math.max(0.0001, s));
+        }
       }
 
       bodyPoints.rotation.y = Math.sin(time * 0.14) * 0.028;

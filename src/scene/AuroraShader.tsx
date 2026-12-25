@@ -232,11 +232,13 @@ export function AuroraShader() {
     const uTime = gl.getUniformLocation(prog, 'uTime');
     const uRes = gl.getUniformLocation(prog, 'uRes');
 
-    // Render smoothly at capped resolution (up to 1.25x DPR) — soft atmospheric shader looks ultra-silky & runs effortlessly!
+    // Render smoothly at capped resolution — soft atmospheric shader upscales seamlessly & runs effortlessly!
     const resize = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const scale = Math.min(window.devicePixelRatio || 1, 1.25) * 0.72;
+      const dprCap = w < 768 ? 1.0 : 1.25;
+      const factor = w < 768 ? 0.52 : 0.68;
+      const scale = Math.min(window.devicePixelRatio || 1, dprCap) * factor;
       canvas.width = Math.max(2, Math.floor(w * scale));
       canvas.height = Math.max(2, Math.floor(h * scale));
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -245,21 +247,47 @@ export function AuroraShader() {
     resize();
 
     let rafId = 0;
-    const start = performance.now();
+    let elapsed = 0;
+    let lastTs = performance.now();
+    let paused = document.hidden;
+
     const tick = (now: number) => {
+      if (paused) {
+        rafId = 0;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) * 0.001));
+      lastTs = now;
+      elapsed += dt;
+
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.uniform1f(uTime, (now - start) * 0.001);
+      gl.uniform1f(uTime, elapsed);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       rafId = requestAnimationFrame(tick);
     };
 
+    const onVisibilityChange = () => {
+      paused = document.hidden;
+      if (!paused && rafId === 0) {
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(tick);
+      } else if (paused && rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
     window.addEventListener('resize', resize);
-    rafId = requestAnimationFrame(tick);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (!paused) {
+      rafId = requestAnimationFrame(tick);
+    }
 
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       gl.deleteBuffer(buf);
       gl.deleteProgram(prog);
       gl.deleteShader(vs);

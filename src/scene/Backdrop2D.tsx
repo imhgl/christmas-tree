@@ -1,5 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
 import { AuroraShader } from './AuroraShader';
+import polarNightBgWebp from '../assets/images/polar_night_bg.webp';
+import polarNightBgJpg from '../assets/images/polar_night_bg.jpg';
 
 export interface Backdrop2DHandle {
   spawnFirework: (clientX: number, clientY: number, isAmbient?: boolean) => void;
@@ -74,13 +76,31 @@ const FW_PALETTES = [
   ['#ffbc91', '#ffebd0', '#ff8fb3'], // peach blossom
 ];
 
-const PHOTOREAL_BG_URL = '/src/assets/images/polar_night_landscape_1798167051049.jpg';
+function createRadialSprite(
+  size: number,
+  stops: Array<[number, string]>
+): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (g) {
+    const half = size * 0.5;
+    const grad = g.createRadialGradient(half, half, 0, half, half, half);
+    for (const [offset, color] of stops) grad.addColorStop(offset, color);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+  }
+  return c;
+}
 
 export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function Backdrop2D(
   { onFireworkBurst },
   ref
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const bgLoadedRef = useRef(false);
   const treeGlowRef = useRef(0.05);
   const targetGlowRef = useRef(0.05);
   const onBurstRef = useRef(onFireworkBurst);
@@ -104,17 +124,27 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
   }));
 
   useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && !bgLoadedRef.current) {
+      bgLoadedRef.current = true;
+      img.style.opacity = '1';
+    }
+  }, []);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     let width = window.innerWidth;
     let height = window.innerHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = Math.min(window.devicePixelRatio || 1, width < 768 ? 1.5 : 2);
     let rafId = 0;
+    let timerIds: number[] = [];
     let lastTs = performance.now();
     let elapsed = 0;
+    let paused = document.hidden;
 
     let seed = 20261224;
     const rand = () => {
@@ -124,10 +154,45 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
 
+    // Pre-bake radial sprites ONCE instead of creating hundreds of gradients per frame
+    const snowSprite = createRadialSprite(48, [
+      [0, 'rgba(255, 255, 255, 0.92)'],
+      [0.5, 'rgba(222, 236, 252, 0.36)'],
+      [1, 'rgba(198, 222, 248, 0)'],
+    ]);
+    const poolSprite = createRadialSprite(256, [
+      [0, 'rgba(255, 204, 122, 1)'],
+      [0.42, 'rgba(232, 160, 114, 0.42)'],
+      [1, 'rgba(20, 40, 68, 0)'],
+    ]);
+    const shadowSprite = createRadialSprite(160, [
+      [0, 'rgba(2, 6, 16, 0.62)'],
+      [0.55, 'rgba(3, 8, 20, 0.22)'],
+      [1, 'rgba(3, 8, 20, 0)'],
+    ]);
+    const sparkSprites = new Map<string, HTMLCanvasElement>();
+    const getSparkSprite = (hex: string) => {
+      let sp = sparkSprites.get(hex);
+      if (!sp) {
+        sp = createRadialSprite(48, [
+          [0, '#fff9e8'],
+          [0.32, hex],
+          [1, 'rgba(255, 210, 150, 0)'],
+        ]);
+        sparkSprites.set(hex, sp);
+      }
+      return sp;
+    };
+    for (const pal of FW_PALETTES) {
+      for (const hex of pal) getSparkSprite(hex);
+    }
+    getSparkSprite('#fff6e0');
+    getSparkSprite('#ffd996');
+
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, width < 768 ? 1.5 : 2);
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       canvas.style.width = `${width}px`;
@@ -148,7 +213,8 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
     }));
 
     // Natural 3-depth falling winter snow bokeh
-    const snows: Snow2D[] = Array.from({ length: 112 }, () => {
+    const snowCount = width < 768 ? 88 : 112;
+    const snows: Snow2D[] = Array.from({ length: snowCount }, () => {
       const depth = rand();
       return {
         x: rand() * width,
@@ -236,12 +302,17 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
 
     const spawnTwinCelebration = () => {
       spawnFirework(width * 0.22, height * 0.24, true);
-      window.setTimeout(() => spawnFirework(width * 0.78, height * 0.26, true), 260);
+      const id = window.setTimeout(() => spawnFirework(width * 0.78, height * 0.26, true), 260);
+      timerIds.push(id);
     };
 
     engineRef.current = { spawnFirework, spawnTwinCelebration };
 
     const renderFrame = (now: number) => {
+      if (paused) {
+        rafId = 0;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) * 0.001));
       lastTs = now;
       elapsed += dt;
@@ -349,38 +420,19 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
         }
       }
 
-      // 4. Warm golden glow cast from the 3D particle tree onto the real twilight snowfield clearing
+      // 4. Warm golden glow cast from the 3D particle tree (pre-baked sprite blit)
       const poolX = width * 0.5;
       const poolY = height * 0.825;
       const poolRx = Math.min(width * 0.36, 360) * (0.45 + glow * 0.55);
       const poolRy = poolRx * 0.22;
-      ctx.save();
-      ctx.translate(poolX, poolY);
-      ctx.scale(1, poolRy / Math.max(1, poolRx));
-      const poolGrad = ctx.createRadialGradient(0, 0, poolRx * 0.04, 0, 0, poolRx);
-      poolGrad.addColorStop(0, `rgba(255, 204, 122, ${0.06 + glow * 0.3})`);
-      poolGrad.addColorStop(0.42, `rgba(232, 160, 114, ${0.02 + glow * 0.13})`);
-      poolGrad.addColorStop(1, 'rgba(20, 40, 68, 0)');
-      ctx.fillStyle = poolGrad;
-      ctx.beginPath();
-      ctx.arc(0, 0, poolRx, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      ctx.globalAlpha = 0.06 + glow * 0.3;
+      ctx.drawImage(poolSprite, poolX - poolRx, poolY - poolRy, poolRx * 2, poolRy * 2);
 
       // Subtle grounding contact shadow right beneath the 3D tree / hero gift box
-      ctx.save();
-      ctx.translate(poolX, poolY);
-      ctx.scale(1, 0.2);
       const shR = Math.min(width * 0.15, 145) * (0.5 + glow * 0.5);
-      const shGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, shR);
-      shGrad.addColorStop(0, 'rgba(2, 6, 16, 0.62)');
-      shGrad.addColorStop(0.55, 'rgba(3, 8, 20, 0.22)');
-      shGrad.addColorStop(1, 'rgba(3, 8, 20, 0)');
-      ctx.fillStyle = shGrad;
-      ctx.beginPath();
-      ctx.arc(0, 0, shR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const shRy = shR * 0.2;
+      ctx.globalAlpha = 1;
+      ctx.drawImage(shadowSprite, poolX - shR, poolY - shRy, shR * 2, shRy * 2);
 
       // 5. Micro ice-crystal sparkles glinting softly on the real snow ground
       for (const gl of groundGlints) {
@@ -392,7 +444,7 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
         ctx.fill();
       }
 
-      // 6. Soft drifting snow bokeh across 3 depth layers
+      // 6. Soft drifting snow bokeh across 3 depth layers (pre-baked sprite blit)
       for (const f of snows) {
         f.y += f.vy * dt;
         f.x += Math.sin(elapsed * 0.52 + f.phase) * f.drift * dt;
@@ -403,19 +455,13 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
         if (f.x < -10) f.x = width + 10;
         if (f.x > width + 10) f.x = -10;
 
+        const r2 = f.r * 2;
         ctx.globalAlpha = f.alpha;
-        const fg = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 2);
-        fg.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
-        fg.addColorStop(0.5, 'rgba(222, 236, 252, 0.36)');
-        fg.addColorStop(1, 'rgba(198, 222, 248, 0)');
-        ctx.fillStyle = fg;
-        ctx.beginPath();
-        ctx.arc(f.x, f.y, f.r * 2, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.drawImage(snowSprite, f.x - r2, f.y - r2, r2 * 2, r2 * 2);
       }
       ctx.globalAlpha = 1;
 
-      // 7. Ambient + interactive tap fireworks
+      // 7. Ambient + interactive tap fireworks (pre-baked tinted sprites)
       const drag = Math.exp(-1.75 * dt);
       for (let i = sparks.length - 1; i >= 0; i--) {
         const sp = sparks[i];
@@ -430,48 +476,82 @@ export const Backdrop2D = forwardRef<Backdrop2DHandle, Backdrop2DProps>(function
         sp.y += sp.vy * dt;
       }
 
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < sparks.length; i++) {
-        const sp = sparks[i];
-        const lifeT = sp.age / sp.life;
-        const fade = Math.pow(1 - lifeT, 1.55);
-        const tw = lifeT > 0.4 ? 0.65 + 0.35 * Math.sin(elapsed * 26 + i * 2.1) : 1;
-        const rad = sp.r * (0.65 + 0.45 * (1 - lifeT));
+      if (sparks.length > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < sparks.length; i++) {
+          const sp = sparks[i];
+          const lifeT = sp.age / sp.life;
+          const fade = Math.pow(1 - lifeT, 1.55);
+          const tw = lifeT > 0.4 ? 0.65 + 0.35 * Math.sin(elapsed * 26 + i * 2.1) : 1;
+          const rad = sp.r * (0.65 + 0.45 * (1 - lifeT)) * 2.5;
 
-        ctx.globalAlpha = fade * tw * (sp.foreground ? 1 : 0.78);
-        const sg = ctx.createRadialGradient(sp.x, sp.y, 0, sp.x, sp.y, rad * 2.5);
-        sg.addColorStop(0, '#fff9e8');
-        sg.addColorStop(0.32, sp.color);
-        sg.addColorStop(1, 'rgba(255, 210, 150, 0)');
-        ctx.fillStyle = sg;
-        ctx.beginPath();
-        ctx.arc(sp.x, sp.y, rad * 2.5, 0, Math.PI * 2);
-        ctx.fill();
+          ctx.globalAlpha = fade * tw * (sp.foreground ? 1 : 0.78);
+          ctx.drawImage(getSparkSprite(sp.color), sp.x - rad, sp.y - rad, rad * 2, rad * 2);
+        }
+        ctx.restore();
       }
-      ctx.restore();
 
       rafId = requestAnimationFrame(renderFrame);
     };
 
+    const onVisibilityChange = () => {
+      paused = document.hidden;
+      if (paused) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      } else if (rafId === 0) {
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(renderFrame);
+      }
+    };
+
     window.addEventListener('resize', resize);
-    rafId = requestAnimationFrame(renderFrame);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (!paused) {
+      rafId = requestAnimationFrame(renderFrame);
+    }
 
     return () => {
       cancelAnimationFrame(rafId);
+      timerIds.forEach((id) => window.clearTimeout(id));
+      timerIds = [];
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
+  const handleBgLoad = () => {
+    bgLoadedRef.current = true;
+    if (imgRef.current) {
+      imgRef.current.style.opacity = '1';
+    }
+  };
+
   return (
-    <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-      {/* Layer 0: Photorealistic midnight alpine snowfield & starry Milky Way sky */}
-      <img
-        src={PHOTOREAL_BG_URL}
-        alt=""
-        referrerPolicy="no-referrer"
-        className="absolute inset-0 h-full w-full select-none object-cover object-[50%_72%]"
-      />
+    <div
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      style={{
+        background:
+          'linear-gradient(180deg, #030714 0%, #091326 38%, #132238 56%, #0b1628 74%, #060d1c 100%)',
+      }}
+      aria-hidden="true"
+    >
+      {/* Layer 0: Fast WebP + progressive JPEG fallback, fading in seamlessly as one frame (zero scanline tearing) */}
+      <picture>
+        <source srcSet={polarNightBgWebp} type="image/webp" />
+        <img
+          ref={imgRef}
+          src={polarNightBgJpg}
+          alt=""
+          fetchPriority="high"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={handleBgLoad}
+          style={{ opacity: 0 }}
+          className="absolute inset-0 h-full w-full select-none object-cover object-[50%_72%] transition-opacity duration-500 ease-out"
+        />
+      </picture>
       {/* Subtle dark atmospheric vignette grounding corners & keeping the glowing tree center crisp */}
       <div
         className="absolute inset-0"

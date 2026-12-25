@@ -1,0 +1,6 @@
+{
+  "name": "冬夜星愿 · 极光圣诞树",
+  "description": "一份浪漫的 3D 极光圣诞礼物：轻点拆开礼盒，星光盘旋升起点亮层次分明的发光圣诞树，伴随南极光、柔软雪丘、流星雨、点击烟花与八音盒旋律。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
